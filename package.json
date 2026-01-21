@@ -1,0 +1,17 @@
+{
+  "name": "poc-modern-chat",
+  "version": "1.0.0",
+  "description": "Production-ready enterprise chat system",
+  "scripts": {
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm run dev",
+    "build:backend": "cd backend && npm run build",
+    "build:frontend": "cd frontend && npm run build",
+    "docker:up": "docker-compose up -d",
+    "docker:down": "docker-compose down",
+    "docker:logs": "docker-compose logs -f"
+  },
+  "keywords": ["chat", "socket.io", "fastify", "enterprise"],
+  "author": "",
+  "license": "MIT"
+}
