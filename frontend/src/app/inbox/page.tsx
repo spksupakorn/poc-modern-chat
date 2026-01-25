@@ -26,12 +26,23 @@ export default function InboxPage() {
     setUser(currentUser);
     loadRooms();
     connectSocket();
+
+    // Cleanup function to remove event listeners
+    return () => {
+      socketService.off('inbox:update');
+      socketService.off('room:invited');
+      socketService.off('onlineCount:update');
+    };
   }, []);
 
   const loadRooms = async () => {
     try {
       const userRooms = await apiService.getRooms();
-      setRooms(userRooms);
+      // Sort rooms by most recent first
+      const sortedRooms = userRooms.sort((a, b) => 
+        new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+      setRooms(sortedRooms);
     } catch (error) {
       console.error('Failed to load rooms:', error);
     } finally {
@@ -43,9 +54,50 @@ export default function InboxPage() {
     try {
       await socketService.connect();
       
+      // Remove any existing listeners first to prevent duplicates
+      socketService.off('onlineCount:update');
+      socketService.off('inbox:update');
+      socketService.off('room:invited');
+
       // Listen for online count updates
       socketService.onOnlineCountUpdate((data) => {
         setOnlineCount(data.count);
+      });
+
+      // Listen for inbox updates (new messages)
+      socketService.onInboxUpdate((data: any) => {
+        const currentRooms = useChatStore.getState().rooms;
+        const updatedRooms = currentRooms.map((room) => 
+          room.id === data.roomId 
+            ? { 
+                ...room, 
+                latestMessage: data.latestMessage.content,
+                latestMessageSender: data.latestMessage.senderName,
+                latestMessageTime: data.latestMessage.createdAt,
+                updatedAt: data.latestMessage.createdAt,
+              } 
+            : room
+        );
+        // Sort by most recent first
+        const sortedRooms = updatedRooms.sort((a, b) => 
+          new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+        );
+        setRooms(sortedRooms);
+      });
+
+      // Listen for room invitations
+      socketService.onRoomInvited((data: any) => {
+        const currentRooms = useChatStore.getState().rooms;
+        // Check if room already exists to prevent duplicates
+        const roomExists = currentRooms.some(room => room.id === data.room.id);
+        if (!roomExists) {
+          const newRooms = [data.room, ...currentRooms];
+          // Sort by most recent first
+          const sortedRooms = newRooms.sort((a, b) => 
+            new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+          );
+          setRooms(sortedRooms);
+        }
       });
 
       // Get initial online count
@@ -71,7 +123,12 @@ export default function InboxPage() {
         type: newRoomType,
       });
 
-      setRooms([...rooms, newRoom]);
+      const updatedRooms = [newRoom, ...rooms];
+      // Sort by most recent first
+      const sortedRooms = updatedRooms.sort((a, b) => 
+        new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+      );
+      setRooms(sortedRooms);
       setNewRoomName('');
       setNewRoomType('group');
       setShowCreateRoom(false);
@@ -291,7 +348,17 @@ export default function InboxPage() {
                     <h3 className="font-bold text-gray-900 text-lg truncate group-hover:text-blue-600 transition-colors">
                       {room.name}
                     </h3>
-                    <div className="flex items-center gap-2 mt-1">
+                    {room.latestMessage && (
+                      <div className="mt-1">
+                        <p className="text-sm text-gray-600 truncate">
+                          <span className="font-medium">{room.latestMessageSender}:</span> {room.latestMessage}
+                        </p>
+                        <p className="text-xs text-gray-400 mt-0.5">
+                          {room.latestMessageTime && formatDistanceToNow(new Date(room.latestMessageTime), { addSuffix: true })}
+                        </p>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 mt-2">
                       <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
                         room.type === 'group' 
                           ? 'bg-purple-100 text-purple-800' 

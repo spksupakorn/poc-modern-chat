@@ -75,7 +75,24 @@ export class MessageService {
       throw new Error('User is not a member of this room');
     }
 
-    return this.messageRepository.findByRoomId(roomId, limit, offset);
+    const messages = await this.messageRepository.findByRoomId(roomId, limit, offset);
+    
+    // Calculate read count for each message based on last read positions
+    const messagesWithReadCount = await Promise.all(
+      messages.map(async (message) => {
+        const readCount = await this.messageRepository.calculateReadCount(
+          roomId,
+          message.id,
+          message.createdAt
+        );
+        return {
+          ...message,
+          readCount,
+        };
+      })
+    );
+
+    return messagesWithReadCount;
   }
 
   async getMessageEditHistory(messageId: string): Promise<MessageEditHistory[]> {
@@ -88,5 +105,22 @@ export class MessageService {
 
   async getMessageReadCount(messageId: string): Promise<number> {
     return this.messageRepository.getReadCount(messageId);
+  }
+
+  // New methods for last read tracking
+  async updateLastReadMessage(roomId: string, userId: string, messageId: string, messageTimestamp: Date): Promise<void> {
+    await this.messageRepository.updateLastReadMessage(roomId, userId, messageId, messageTimestamp);
+  }
+
+  async getLastReadMessages(roomId: string): Promise<Array<{ userId: string; lastReadMessageId: string; lastReadAt: Date }>> {
+    return this.messageRepository.getLastReadMessages(roomId);
+  }
+
+  async calculateReadCount(roomId: string, messageId: string, messageCreatedAt: Date): Promise<number> {
+    return this.messageRepository.calculateReadCount(roomId, messageId, messageCreatedAt);
+  }
+
+  async getMessageById(messageId: string): Promise<Message | null> {
+    return this.messageRepository.findById(messageId);
   }
 }

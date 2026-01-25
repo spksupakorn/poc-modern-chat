@@ -97,6 +97,12 @@ export class SocketService {
     return sockets.length > 0;
   }
 
+  // Join all sockets of a user to a room (across all devices/tabs)
+  async joinUserToRoom(userId: string, roomId: string): Promise<void> {
+    if (!this.io) return;
+    this.io.in(`user:${userId}`).socketsJoin(`room:${roomId}`);
+  }
+
   // Broadcast to all connected clients
   broadcast(event: string, data: any): void {
     if (!this.io) return;

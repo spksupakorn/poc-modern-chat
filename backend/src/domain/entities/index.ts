@@ -44,6 +44,7 @@ export interface Message {
   editedAt?: Date;
   createdAt: Date;
   replyToMessageId?: string;
+  readCount?: number;
 }
 
 export interface MessageEditHistory {

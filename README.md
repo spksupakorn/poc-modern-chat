@@ -153,7 +153,8 @@ sequenceDiagram
 sequenceDiagram
     participant C1 as Client 1 (Tab 1)
     participant C2 as Client 1 (Tab 2)
-    participant C3 as Client 2
+    participant C3 as Client 2 (In Room)
+    participant C4 as Client 3 (On Inbox)
     participant N as Nginx
     participant B1 as Backend 1
     participant B2 as Backend 2
@@ -164,18 +165,35 @@ sequenceDiagram
     C1->>N: Socket: message:send
     N->>B1: Route to Backend 1
     B1->>S: Insert message
-    S-->>B1: Message created
+    S-->>B1: Message created (timestamp: T1)
+    B1->>S: Calculate initial readCount
+    S-->>B1: readCount: 0
     B1->>R: Publish to room channel
-    B1-->>C1: ACK (message received)
+    B1-->>C1: ACK (message + readCount: 0)
     
     R->>B1: Broadcast to local sockets
     R->>B2: Broadcast to Backend 2
     
-    B1->>C1: Emit message:new (Tab 1)
-    B1->>C2: Emit message:new (Tab 2)
-    B2->>C3: Emit message:new
+    Note over C1,C3: Only users IN the room receive message:new
+    B1->>C1: Emit message:new (sender)
+    B1->>C2: Emit message:new (sender Tab 2)
+    B2->>C3: Emit message:new (readCount: 0)
     
-    B1->>R: Check if C3 online
+    Note over C4: Inbox user receives inbox:update only
+    B1->>C4: Emit inbox:update {roomId, latestMessage}
+    C4->>C4: Update inbox list (move room to top)
+    
+    Note over C3,S: Auto-mark as read when in room
+    C3->>B2: Socket: message:read {messageId, roomId}
+    B2->>S: UPDATE user_last_read SET last_read_at = T1
+    B2->>S: Calculate readCount for ALL messages <= T1
+    S-->>B2: readCount for each message
+    B2->>R: Broadcast readCount updates
+    R->>B1: Forward to Backend 1
+    B1->>C1: Emit message:read {readCount: 1}
+    
+    Note over B1,K: Push Notification (if offline)
+    B1->>R: Check if user online
     R-->>B1: User offline
     B1->>K: Queue push notification
 ```
@@ -280,30 +298,109 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant S as Sender
+    participant S as Sender (In Room)
     participant B as Backend
-    participant R1 as Reader 1
-    participant R2 as Reader 2
+    participant R1 as Reader 1 (In Room)
+    participant R2 as Reader 2 (On Inbox)
     participant DB as ScyllaDB
 
-    S->>B: Send message
-    B->>R1: message:new
-    B->>R2: message:new
+    Note over S,DB: User sends message
+    S->>B: Send message (timestamp: T1)
+    B->>DB: Store message
+    B->>DB: Calculate initial readCount
+    DB-->>B: readCount: 0
+    B->>S: message:new (readCount: 0)
+    B->>R1: message:new (readCount: 0)
+    B->>R2: inbox:update (NOT message:new)
     
-    R1->>B: message:read (messageId)
-    B->>DB: Insert read + increment counter
-    DB-->>B: Read count: 1
-    B->>S: message:read (userId: R1, count: 1)
+    Note over R1,DB: Reader 1 auto-marks as read (in room)
+    R1->>B: message:read (messageId, roomId)
+    B->>DB: UPDATE user_last_read<br/>SET last_read_at = T1 (message timestamp)
+    B->>DB: Calculate readCount for ALL messages <= T1
+    DB-->>B: readCount: 1
+    B->>S: message:read (messageId, readCount: 1)
+    B->>R1: message:read (messageId, readCount: 1)
+    S->>S: Update UI: ✓✓ (blue checkmarks)
     
-    R2->>B: message:read (messageId)
-    B->>DB: Insert read + increment counter
-    DB-->>B: Read count: 2
-    B->>S: message:read (userId: R2, count: 2)
+    Note over R2,DB: Reader 2 stays on inbox (NOT counted)
+    R2->>R2: See inbox update, doesn't enter room
+    Note over R2: readCount stays 1 (R2 not counted)
     
+    Note over R2,DB: Reader 2 enters room later
+    R2->>B: Load room + messages
+    R2->>B: message:read (latest messageId, roomId)
+    B->>DB: UPDATE user_last_read SET last_read_at = T1
+    B->>DB: Calculate readCount for ALL messages <= T1
+    DB-->>B: readCount: 2 (R1 + R2)
+    B->>S: message:read (messageId, readCount: 2)
     S->>S: Update UI: "Read by 2"
 ```
 
-### 8. Offline Message Delivery Flow
+### 8. Real-Time Inbox Update Flow
+
+```mermaid
+sequenceDiagram
+    participant UA as User A (In Room)
+    participant UB as User B (On Inbox)
+    participant UC as User C (Offline)
+    participant B as Backend
+    participant R as Redis
+    participant K as Kafka
+
+    Note over UA,K: User A sends message
+    UA->>B: Socket: message:send
+    B->>B: Store message in ScyllaDB
+    
+    Note over B,UB: Emit inbox:update to all room members
+    B->>UB: inbox:update {roomId, latestMessage, senderName, createdAt}
+    UB->>UB: Update room in list (new message preview)
+    UB->>UB: Sort rooms by updatedAt (move to top)
+    
+    Note over B,UC: Handle offline user
+    B->>R: Check if User C online
+    R-->>B: User C offline
+    B->>K: Queue push notification
+    
+    Note over UC: User C comes online later
+    UC->>B: Connect + load inbox
+    B->>UC: Return rooms with latest messages
+    UC->>UC: Display updated inbox
+```
+
+### 9. Room Join/Leave Flow (Socket.IO Rooms)
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant B as Backend
+    participant S as Socket.IO Room
+    participant R as Redis Adapter
+
+    Note over U,R: User enters chat room
+    U->>B: Load room page
+    U->>B: Socket: room:join {roomId}
+    B->>S: socket.join("room:roomId")
+    B->>U: ACK (joined)
+    U->>U: Setup event listeners (message:new, etc.)
+    
+    Note over U,R: User receives messages
+    B->>S: emitToRoom("room:roomId", "message:new")
+    S->>U: message:new event
+    U->>B: message:read (auto-mark)
+    
+    Note over U,R: User leaves room (navigates to inbox)
+    U->>U: Cleanup: Remove event listeners
+    U->>B: Socket: room:leave {roomId}
+    B->>S: socket.leave("room:roomId")
+    B-->>U: User left room
+    
+    Note over U,R: User no longer receives room messages
+    B->>S: emitToRoom("room:roomId", "message:new")
+    Note over U: User NOT in room, doesn't receive event
+    Note over U: readCount NOT incremented for this user
+```
+
+### 10. Offline Message Delivery Flow
 
 ```mermaid
 sequenceDiagram
@@ -1303,8 +1400,29 @@ Message Format (JSON):
 - **Message Editing**: Edit messages with full history tracking (marked as "edited")
 - **Rich Content Types**: Support for text, hypertext, markdown, and HTML
 - **Online Presence**: Track and display total number of online users
-- **Read Receipts**: Track and display read count for each message
+- **Read Receipts**: Accurate tracking of who has read messages (see details below)
+- **Real-time Inbox Updates**: Live updates when new messages arrive in any room
+- **Room Sorting**: Inbox automatically sorted by latest activity
 - **Message Acknowledgements**: Retry logic with 5-second timeout
+
+### Read Receipt System (Detailed)
+The read receipt system accurately tracks who has read each message:
+
+- **Only In-Room Users Counted**: Users are only counted as "read" when they are actively viewing the room
+- **Inbox Users Not Counted**: Users browsing the inbox page do NOT receive `message:new` events and are not counted
+- **Socket.IO Room Management**: Users join/leave Socket.IO rooms when entering/exiting chat rooms
+- **Event Listener Cleanup**: Proper cleanup when navigating away prevents phantom reads
+- **Timestamp-Based Calculation**: Uses `last_read_at` timestamp to determine if a user has read messages
+- **Cascading Reads**: Reading a newer message automatically counts as reading all older messages
+- **Persistent Storage**: Read status stored in ScyllaDB `user_last_read` table
+- **Real-time Broadcast**: Read count updates broadcast to all users in the room
+
+### Real-time Inbox Updates
+- **Live Message Previews**: New messages appear instantly in inbox without refresh
+- **Room Invitation Alerts**: Instant notification when added to a new room
+- **Smart Sorting**: Rooms automatically reorder by latest message time
+- **Duplicate Prevention**: Guards against duplicate room entries
+- **Sender Information**: Shows who sent the latest message in each room
 
 ### Architecture & Scalability
 - **Clean Architecture**: Separation of concerns with domain, application, infrastructure, and presentation layers

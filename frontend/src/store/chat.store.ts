@@ -116,6 +116,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   }),
 
   updateMessageReadCount: (messageId, count) => set((state) => {
+    console.log('Updating read count for message:', messageId, 'to:', count);
     const newMessages = { ...state.messages };
     
     for (const roomId in newMessages) {
@@ -124,6 +125,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       );
     }
 
+    console.log('Updated messages:', newMessages);
     return { messages: newMessages };
   }),
 }));

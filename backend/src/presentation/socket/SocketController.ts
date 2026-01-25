@@ -6,6 +6,7 @@ import { PresenceService } from '@application/services/PresenceService';
 import { MessageService } from '@application/services/MessageService';
 import { RoomService } from '@application/services/RoomService';
 import { NotificationService } from '@application/services/NotificationService';
+import { UserService } from '@application/services/UserService';
 import { Logger } from '@infrastructure/logging/Logger';
 import { MessageContentType } from '@domain/entities';
 
@@ -26,6 +27,7 @@ export class SocketController {
     @inject(TYPES.MessageService) private messageService: MessageService,
     @inject(TYPES.RoomService) private roomService: RoomService,
     @inject(TYPES.NotificationService) private notificationService: NotificationService,
+    @inject(TYPES.UserService) private userService: UserService,
     @inject(TYPES.Logger) private logger: Logger
   ) {}
 
@@ -47,8 +49,8 @@ export class SocketController {
       this.logger.error('Failed to set user online', error);
     });
 
-    // Load user's rooms and join them
-    this.loadUserRooms(socket, userId);
+    // // Load user's rooms and join them
+    // this.loadUserRooms(socket, userId);
 
     // Set up event handlers
     this.setupEventHandlers(socket);
@@ -71,13 +73,46 @@ export class SocketController {
           replyToMessageId: data.replyToMessageId,
         });
 
-        // Acknowledge to sender
+        // Calculate initial read count (should be 0 for new messages)
+        const readCount = await this.messageService.calculateReadCount(
+          data.roomId,
+          message.id,
+          message.createdAt
+        );
+
+        // Acknowledge to sender with read count
         if (callback) {
-          callback({ success: true, message });
+          callback({ success: true, message: { ...message, readCount } });
         }
 
-        // Emit to room
-        this.socketService.emitToRoom(data.roomId, 'message:new', message);
+        // Log who's in the room before emitting
+        const socketsInRoom = await this.socketService.getSocketsInRoom(data.roomId);
+        this.logger.info('Emitting message:new to room', { 
+          roomId: data.roomId, 
+          messageId: message.id,
+          readCount,
+          socketsInRoom: Array.from(socketsInRoom)
+        });
+
+        // Emit to room with read count (includes all users in the room, including sender's all tabs)
+        this.socketService.emitToRoom(data.roomId, 'message:new', { ...message, readCount });
+
+        // Get room members to emit inbox update
+        const members = await this.roomService.getRoomMembers(data.roomId);
+        const senderInfo = await this.userService.getUserById(userId);
+        
+        // Emit inbox update to all room members
+        for (const member of members) {
+          this.socketService.emitToUser(member.userId, 'inbox:update', {
+            roomId: data.roomId,
+            latestMessage: {
+              content: message.content,
+              senderId: message.senderId,
+              senderName: senderInfo?.username || 'Unknown',
+              createdAt: message.createdAt,
+            },
+          });
+        }
 
         // Check if recipients are online, send push notification if offline
         this.checkAndNotifyOfflineUsers(data.roomId, userId, message);
@@ -106,7 +141,7 @@ export class SocketController {
           callback({ success: true, message });
         }
 
-        // Broadcast edit to room
+        // Broadcast edit to room (includes sender's all tabs)
         const originalMessage = await this.messageService.getMessages(message.roomId, userId, 1);
         if (originalMessage.length > 0) {
           this.socketService.emitToRoom(message.roomId, 'message:edited', message);
@@ -121,24 +156,44 @@ export class SocketController {
       }
     });
 
-    // Mark message as read
+    // Mark message as read - NEW APPROACH: update last read message
     socket.on('message:read', async (data) => {
       try {
-        await this.messageService.markMessageAsRead(data.messageId, userId);
-
-        const readCount = await this.messageService.getMessageReadCount(data.messageId);
-
-        // Broadcast read status to room
-        const message = await this.messageService.getMessages(data.roomId, userId, 1);
-        if (message.length > 0) {
-          this.socketService.emitToRoom(data.roomId, 'message:read', {
-            messageId: data.messageId,
-            userId,
-            readCount,
-          });
+        this.logger.info('message:read event received', { roomId: data.roomId, userId, messageId: data.messageId });
+        
+        // Get the message first to know its timestamp
+        const message = await this.messageService.getMessageById(data.messageId);
+        if (!message) {
+          this.logger.warn('Message not found for read event', { messageId: data.messageId });
+          return;
         }
+
+        // Update user's last read message in the room with the message timestamp
+        await this.messageService.updateLastReadMessage(data.roomId, userId, data.messageId, message.createdAt);
+
+        // Get all messages in the room to recalculate read counts for older messages
+        const allMessages = await this.messageService.getMessages(data.roomId, userId, 100);
+        
+        this.logger.info('Recalculating read counts for messages', { roomId: data.roomId, messageCount: allMessages.length });
+        
+        // Broadcast updated read counts for all messages that are <= the message just read
+        for (const msg of allMessages) {
+          if (msg.createdAt <= message.createdAt) {
+            const readCount = await this.messageService.calculateReadCount(data.roomId, msg.id, msg.createdAt);
+            
+            this.logger.info('Broadcasting read count', { messageId: msg.id, readCount });
+            
+            this.socketService.emitToRoom(data.roomId, 'message:read', {
+              messageId: msg.id,
+              userId,
+              readCount,
+            });
+          }
+        }
+
+        this.logger.info('Last read message updated', { roomId: data.roomId, userId, messageId: data.messageId });
       } catch (error) {
-        this.logger.error('Failed to mark message as read', error);
+        this.logger.error('Failed to update last read message', error);
       }
     });
 
@@ -154,13 +209,19 @@ export class SocketController {
           return;
         }
 
-        this.socketService.joinChatRoom(socket, data.roomId);
+        // Get all members of the room
+        const members = await this.roomService.getRoomMembers(data.roomId);
+
+        // Join all members' sockets to the room
+        for (const member of members) {
+          await this.socketService.joinUserToRoom(member.userId, data.roomId);
+        }
 
         if (callback) {
           callback({ success: true });
         }
 
-        this.logger.info('User joined room', { userId, roomId: data.roomId });
+        this.logger.info('All room members joined', { roomId: data.roomId, memberCount: members.length });
       } catch (error) {
         this.logger.error('Failed to join room', error);
         if (callback) {
@@ -171,20 +232,23 @@ export class SocketController {
 
     // Leave room
     socket.on('room:leave', (data) => {
+      this.logger.info('User leaving room - BEFORE', { userId, roomId: data.roomId, socketId: socket.id });
       this.socketService.leaveChatRoom(socket, data.roomId);
-      this.logger.info('User left room', { userId, roomId: data.roomId });
+      this.logger.info('User left room - AFTER', { userId, roomId: data.roomId, socketId: socket.id });
     });
 
     // Typing indicator
     socket.on('typing:start', (data) => {
-      socket.to(`room:${data.roomId}`).emit('typing:start', {
+      // Broadcast to room but exclude all sockets of the typing user
+      socket.to(`room:${data.roomId}`).except(`user:${userId}`).emit('typing:start', {
         roomId: data.roomId,
         userId,
       });
     });
 
     socket.on('typing:stop', (data) => {
-      socket.to(`room:${data.roomId}`).emit('typing:stop', {
+      // Broadcast to room but exclude all sockets of the typing user
+      socket.to(`room:${data.roomId}`).except(`user:${userId}`).emit('typing:stop', {
         roomId: data.roomId,
         userId,
       });

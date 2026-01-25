@@ -60,6 +60,15 @@ CREATE TABLE IF NOT EXISTS message_read_counts (
     read_count COUNTER
 );
 
+-- User last read message per room (NEW - better approach for read receipts)
+CREATE TABLE IF NOT EXISTS user_last_read (
+    room_id UUID,
+    user_id UUID,
+    last_read_message_id UUID,
+    last_read_at TIMESTAMP,
+    PRIMARY KEY ((room_id), user_id)
+);
+
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages (sender_id);
 CREATE INDEX IF NOT EXISTS idx_messages_by_id_room ON messages_by_id (room_id);

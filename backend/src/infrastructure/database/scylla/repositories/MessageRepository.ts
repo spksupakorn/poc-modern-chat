@@ -222,4 +222,77 @@ export class MessageRepository implements IMessageRepository {
       readAt: row.read_at,
     }));
   }
+
+  // New method: Update user's last read message in a room
+  async updateLastReadMessage(roomId: string, userId: string, messageId: string, messageTimestamp: Date): Promise<void> {
+    const query = `
+      INSERT INTO user_last_read (room_id, user_id, last_read_message_id, last_read_at)
+      VALUES (?, ?, ?, ?)
+    `;
+
+    await this.db.execute(query, [
+      CassandraTypes.Uuid.fromString(roomId),
+      CassandraTypes.Uuid.fromString(userId),
+      CassandraTypes.Uuid.fromString(messageId),
+      messageTimestamp, // Use the message's timestamp, not current time
+    ], { prepare: true });
+  }
+
+  // New method: Get all users' last read messages for a room
+  async getLastReadMessages(roomId: string): Promise<Array<{ userId: string; lastReadMessageId: string; lastReadAt: Date }>> {
+    const query = `SELECT user_id, last_read_message_id, last_read_at FROM user_last_read WHERE room_id = ?`;
+    const result = await this.db.execute(query, [CassandraTypes.Uuid.fromString(roomId)], { prepare: true });
+
+    return result.rows.map((row: any) => ({
+      userId: row.user_id.toString(),
+      lastReadMessageId: row.last_read_message_id.toString(),
+      lastReadAt: row.last_read_at,
+    }));
+  }
+
+  // New method: Calculate read count for a message based on last read
+  async calculateReadCount(roomId: string, messageId: string, messageCreatedAt: Date): Promise<number> {
+    // Get the message to know who sent it
+    const message = await this.findById(messageId);
+    if (!message) return 0;
+    
+    const lastReadData = await this.getLastReadMessages(roomId);
+    
+    console.log('=== Calculate Read Count Debug ===');
+    console.log('Message ID:', messageId);
+    console.log('Message Created At:', messageCreatedAt, '(', messageCreatedAt.getTime(), 'ms)');
+    console.log('Message Sender:', message.senderId);
+    console.log('Last Read Data:');
+    lastReadData.forEach(d => {
+      console.log('  User:', d.userId);
+      console.log('    lastReadAt:', d.lastReadAt, '(', d.lastReadAt.getTime(), 'ms)');
+      console.log('    messageCreatedAt:', messageCreatedAt.getTime(), 'ms');
+      console.log('    Comparison (>=):', d.lastReadAt.getTime() >= messageCreatedAt.getTime());
+    });
+    
+    // For each user (excluding the sender), check if their last read timestamp is >= this message's timestamp
+    let readCount = 0;
+    
+    for (const userData of lastReadData) {
+      // Don't count the sender
+      if (userData.userId === message.senderId) {
+        console.log('Skipping sender:', userData.userId);
+        continue;
+      }
+      
+      // Compare the user's last_read_at timestamp with this message's timestamp
+      // If they read a message at or after this message's time, they've read this message
+      if (userData.lastReadAt >= messageCreatedAt) {
+        console.log('✓ User', userData.userId, 'HAS READ - lastReadAt:', userData.lastReadAt.getTime(), '>= messageCreatedAt:', messageCreatedAt.getTime());
+        readCount++;
+      } else {
+        console.log('✗ User', userData.userId, 'NOT READ - lastReadAt:', userData.lastReadAt.getTime(), '< messageCreatedAt:', messageCreatedAt.getTime());
+      }
+    }
+    
+    console.log('Final Read Count:', readCount);
+    console.log('=================================');
+    
+    return readCount;
+  }
 }

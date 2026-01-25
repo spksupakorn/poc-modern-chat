@@ -14,7 +14,7 @@ export default function ChatRoomPage() {
   const params = useParams();
   const roomId = params.roomId as string;
 
-  const { user, currentRoom, setCurrentRoom, messages, setMessages, addMessage, updateMessage, typingUsers, addTypingUser, removeTypingUser, setUser } = useChatStore();
+  const { user, currentRoom, setCurrentRoom, messages, setMessages, addMessage, updateMessage, typingUsers, addTypingUser, removeTypingUser, updateMessageReadCount, setUser } = useChatStore();
 
   const [loading, setLoading] = useState(true);
   const [messageInput, setMessageInput] = useState('');
@@ -56,9 +56,17 @@ export default function ChatRoomPage() {
     setupSocket();
 
     return () => {
-      if (currentRoom) {
-        socketService.leaveRoom({ roomId: currentRoom.id });
-      }
+      console.log('Cleanup: Leaving room and removing event listeners for room:', roomId);
+      
+      // Leave room - use roomId from params, not currentRoom which might be stale
+      socketService.leaveRoom({ roomId });
+      
+      // Remove all event listeners to prevent memory leaks and unwanted behavior
+      socketService.off('message:new');
+      socketService.off('message:edited');
+      socketService.off('typing:start');
+      socketService.off('typing:stop');
+      socketService.off('message:read');
     };
   }, [roomId]);
 
@@ -73,6 +81,27 @@ export default function ChatRoomPage() {
 
       const roomMessages = await apiService.getMessages(roomId);
       setMessages(roomId, roomMessages);
+      
+      // Mark the latest message as the last read message
+      // This updates the user's "last read" pointer for the room
+      const currentUser = user || authService.getUser();
+      if (currentUser && roomMessages.length > 0) {
+        // Get the most recent message (messages are sorted by createdAt)
+        const latestMessage = roomMessages[roomMessages.length - 1];
+        
+        console.log('Checking if should mark as read:', {
+          latestMessageId: latestMessage.id,
+          latestMessageSender: latestMessage.senderId,
+          currentUserId: currentUser.id,
+          shouldMark: latestMessage.senderId !== currentUser.id
+        });
+        
+        // Only update if it's not our own message
+        if (latestMessage.senderId !== currentUser.id) {
+          console.log('Marking latest message as read:', latestMessage.id);
+          socketService.markAsRead({ messageId: latestMessage.id, roomId });
+        }
+      }
     } catch (error) {
       console.error('Failed to load room:', error);
       router.push('/inbox');
@@ -133,6 +162,13 @@ export default function ChatRoomPage() {
 
       setSocketConnected(true);
 
+      // Remove any existing listeners first to prevent duplicates
+      socketService.off('message:new');
+      socketService.off('message:edited');
+      socketService.off('typing:start');
+      socketService.off('typing:stop');
+      socketService.off('message:read');
+
       // Join room
       console.log('Joining room:', roomId);
       await socketService.joinRoom({ roomId });
@@ -140,15 +176,18 @@ export default function ChatRoomPage() {
 
       // Listen for new messages
       socketService.onNewMessage((message) => {
+        console.log('Received message:new event:', message);
         if (message.roomId === roomId) {
           const currentUser = user || authService.getUser();
-          // Only add messages from other users
-          // Our own messages are added optimistically
+          console.log('Current user ID:', currentUser?.id, 'Message sender ID:', message.senderId);
+          
+          // Add all messages - they will replace optimistic messages by ID
+          addMessage(message);
+          
+          // Update last read message to this new message if from other users
           if (message.senderId !== currentUser?.id) {
-            addMessage(message);
-            if (message.senderId !== currentUser?.id) {
-              socketService.markAsRead({ messageId: message.id, roomId });
-            }
+            console.log('Auto-marking message as read:', message.id);
+            socketService.markAsRead({ messageId: message.id, roomId });
           }
         }
       });
@@ -170,6 +209,14 @@ export default function ChatRoomPage() {
       socketService.onTypingStop((data) => {
         if (data.roomId === roomId) {
           removeTypingUser(roomId, data.userId);
+        }
+      });
+
+      // Listen for read receipts
+      socketService.onMessageRead((data) => {
+        console.log('Received message:read event:', data);
+        if (data.messageId) {
+          updateMessageReadCount(data.messageId, data.readCount);
         }
       });
     } catch (error: any) {
@@ -477,6 +524,10 @@ export default function ChatRoomPage() {
             {roomMessages.map((message) => {
               const isOwn = message.senderId === user?.id;
               const isEditing = editingMessageId === message.id;
+              
+              // Find sender username from members
+              const sender = members.find(m => m.userId === message.senderId);
+              const senderName = sender?.user?.username || sender?.user?.displayName || 'Unknown';
 
               return (
                 <div
@@ -484,6 +535,12 @@ export default function ChatRoomPage() {
                   className={`flex ${isOwn ? 'justify-end' : 'justify-start'} animate-fadeIn`}
                 >
                   <div className={`max-w-2xl ${isOwn ? 'items-end' : 'items-start'} flex flex-col group`}>
+                    {/* Display sender name for received messages */}
+                    {!isOwn && (
+                      <span className="text-xs font-semibold text-gray-600 mb-1 ml-4">
+                        {senderName}
+                      </span>
+                    )}
                     {isEditing ? (
                       <div className="bg-white p-5 rounded-2xl shadow-lg w-full border-2 border-blue-300 animate-scaleIn">
                         <label className="block text-sm font-semibold text-gray-700 mb-2">Edit Message</label>
@@ -539,6 +596,28 @@ export default function ChatRoomPage() {
                         </div>
                         <div className={`flex items-center gap-2 mt-1.5 text-xs text-gray-500 ${isOwn ? 'opacity-0 group-hover:opacity-100' : ''} transition-opacity`}>
                           <span className="font-medium">{format(new Date(message.createdAt), 'HH:mm')}</span>
+                          {isOwn && !message.id.startsWith('temp-') && (
+                            <>
+                              {/* Read Receipt Indicator */}
+                              {message.readCount !== undefined && message.readCount > 0 ? (
+                                <span className="flex items-center gap-0.5" title={`Read by ${message.readCount} ${message.readCount === 1 ? 'person' : 'people'}`}>
+                                  <svg className="w-3.5 h-3.5 text-blue-500" fill="currentColor" viewBox="0 0 20 20">
+                                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                  </svg>
+                                  <svg className="w-3.5 h-3.5 text-blue-500 -ml-1.5" fill="currentColor" viewBox="0 0 20 20">
+                                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                  </svg>
+                                </span>
+                              ) : (
+                                <span className="flex items-center" title="Delivered">
+                                  <svg className="w-3.5 h-3.5 text-gray-400" fill="currentColor" viewBox="0 0 20 20">
+                                    <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                                  </svg>
+                                </span>
+                              )}
+                              <span>•</span>
+                            </>
+                          )}
                           {isOwn && !message.id.startsWith('temp-') && (
                             <>
                               <span>•</span>

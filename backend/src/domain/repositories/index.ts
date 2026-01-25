@@ -30,6 +30,10 @@ export interface IMessageRepository {
   markAsRead(messageId: string, userId: string): Promise<void>;
   getReadCount(messageId: string): Promise<number>;
   getReadStatus(messageId: string): Promise<MessageRead[]>;
+  // New methods for last read tracking
+  updateLastReadMessage(roomId: string, userId: string, messageId: string, messageTimestamp: Date): Promise<void>;
+  getLastReadMessages(roomId: string): Promise<Array<{ userId: string; lastReadMessageId: string; lastReadAt: Date }>>;
+  calculateReadCount(roomId: string, messageId: string, messageCreatedAt: Date): Promise<number>;
 }
 
 export interface IPresenceRepository {

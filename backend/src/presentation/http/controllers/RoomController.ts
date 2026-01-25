@@ -5,6 +5,7 @@ import { CreateRoomUseCase } from '@application/use-cases/room/CreateRoomUseCase
 import { GetRoomsUseCase } from '@application/use-cases/room/GetRoomsUseCase';
 import { JoinRoomUseCase } from '@application/use-cases/room/JoinRoomUseCase';
 import { RoomService } from '@application/services/RoomService';
+import { SocketService } from '@infrastructure/socket/SocketService';
 import { z } from 'zod';
 
 const createRoomSchema = z.object({
@@ -19,7 +20,8 @@ export class RoomController {
     @inject(TYPES.CreateRoomUseCase) private createRoomUseCase: CreateRoomUseCase,
     @inject(TYPES.GetRoomsUseCase) private getRoomsUseCase: GetRoomsUseCase,
     @inject(TYPES.JoinRoomUseCase) private joinRoomUseCase: JoinRoomUseCase,
-    @inject(TYPES.RoomService) private roomService: RoomService
+    @inject(TYPES.RoomService) private roomService: RoomService,
+    @inject(TYPES.SocketService) private socketService: SocketService
   ) {}
 
   async register(fastify: FastifyInstance): Promise<void> {
@@ -139,6 +141,17 @@ export class RoomController {
         const { userId } = request.body as { userId: string };
 
         await this.joinRoomUseCase.execute(roomId, userId);
+
+        // Get room details to send to the new member
+        const room = await this.roomService.getRoomById(roomId);
+        
+        if (room) {
+          // Emit to the invited user that they've been added to a new room
+          this.socketService.emitToUser(userId, 'room:invited', {
+            room,
+            invitedBy: request.user.id,
+          });
+        }
 
         return reply.status(201).send({
           success: true,

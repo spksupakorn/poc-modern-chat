@@ -66,7 +66,8 @@ class SocketService {
 
       this.socket = io(SOCKET_URL, {
         auth: { token },
-        transports: ['polling', 'websocket'],
+        transports: ['websocket'],  // WebSocket only - allows round-robin load balancing
+        // transports: ['websocket', 'polling'], // Fallback to polling if websocket fails
         reconnection: true,
         reconnectionDelay: 1000,
         reconnectionDelayMax: 5000,
@@ -265,6 +266,16 @@ class SocketService {
   onTypingStop(callback: (data: { roomId: string; userId: string }) => void): void {
     if (!this.socket) return;
     this.socket.on('typing:stop', callback);
+  }
+
+  onInboxUpdate(callback: (data: any) => void): void {
+    if (!this.socket) return;
+    this.socket.on('inbox:update', callback);
+  }
+
+  onRoomInvited(callback: (data: any) => void): void {
+    if (!this.socket) return;
+    this.socket.on('room:invited', callback);
   }
 
   // Remove listeners

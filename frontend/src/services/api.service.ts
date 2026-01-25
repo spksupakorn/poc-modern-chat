@@ -11,6 +11,9 @@ export interface Room {
   avatarUrl?: string;
   createdAt: string;
   updatedAt: string;
+  latestMessage?: string;
+  latestMessageSender?: string;
+  latestMessageTime?: string;
 }
 
 export interface User {
@@ -40,6 +43,7 @@ export interface Message {
   editedAt?: string;
   createdAt: string;
   replyToMessageId?: string;
+  readCount?: number;
 }
 
 export interface CreateRoomRequest {

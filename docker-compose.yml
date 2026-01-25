@@ -95,6 +95,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: chat-backend-1
+    ports:
+      - "3001:3001"
     environment:
       - NODE_ENV=production
       - PORT=3001
@@ -116,6 +118,8 @@ services:
       context: ./backend
       dockerfile: Dockerfile
     container_name: chat-backend-2
+    ports:
+      - "3002:3001"  # Expose backend-2 on port 3002 for direct testing
     environment:
       - NODE_ENV=production
       - PORT=3001
